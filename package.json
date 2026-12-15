@@ -37,7 +37,7 @@
   },
   "homepage": "https://github.com/tanchu/swc-plugin-react-source#readme",
   "peerDependencies": {
-    "next": ">=16.4.0 <16.5.0"
+    "next": ">=16.5.1 <16.6.0"
   },
   "publishConfig": {
     "tag": "next-16",
