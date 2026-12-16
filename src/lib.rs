@@ -191,10 +191,12 @@ fn strip_virtual_prefix(filename: &str) -> &str {
     filename
 }
 
+/// Same semantics as the Babel and Vite plugins: a file outside `cwd` keeps its absolute path.
 fn relative_path(cwd: &str, filename: &str) -> String {
-    let cwd = cwd.trim_end_matches('/');
+    let cwd = cwd.replace('\\', "/");
+    let base = format!("{}/", cwd.trim_end_matches('/'));
     let filename = filename.replace('\\', "/");
-    if let Some(stripped) = filename.strip_prefix(cwd) {
+    if let Some(stripped) = filename.strip_prefix(&base) {
         stripped.trim_start_matches('/').to_string()
     } else {
         filename
@@ -437,5 +439,13 @@ mod tests {
     fn relative_path_parity() {
         assert_eq!(relative_path("/proj/", "/proj/src/a.tsx"), "src/a.tsx");
         assert_eq!(relative_path("/other", "/proj/a.tsx"), "/proj/a.tsx");
+        assert_eq!(relative_path("/", "/src/a.tsx"), "src/a.tsx");
+        // A sibling folder that shares the prefix is outside the root.
+        assert_eq!(
+            relative_path("/repo/web", "/repo/web-admin/a.tsx"),
+            "/repo/web-admin/a.tsx"
+        );
+        assert_eq!(relative_path("C:\\proj", "C:\\proj\\a.tsx"), "a.tsx");
+        assert_eq!(relative_path("C:\\proj\\", "C:/proj/a.tsx"), "a.tsx");
     }
 }
