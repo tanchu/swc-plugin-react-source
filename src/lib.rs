@@ -16,6 +16,7 @@ struct PluginConfig {
     libraries: Option<Vec<String>>,
     prefer_call_site: Option<bool>,
     overlay: Option<bool>,
+    overlay_disable_key: Option<String>,
 }
 
 #[derive(Default)]
@@ -25,6 +26,7 @@ struct ParsedConfig {
     libraries: Vec<String>,
     prefer_call_site: bool,
     overlay: bool,
+    overlay_disable_key: Option<String>,
 }
 
 fn parse_config(metadata: &TransformPluginProgramMetadata) -> ParsedConfig {
@@ -45,6 +47,7 @@ fn parse_config(metadata: &TransformPluginProgramMetadata) -> ParsedConfig {
         libraries: config.libraries.unwrap_or_default(),
         prefer_call_site: config.prefer_call_site.unwrap_or(false),
         overlay: config.overlay.unwrap_or(false),
+        overlay_disable_key: config.overlay_disable_key.filter(|key| !key.is_empty()),
     }
 }
 
@@ -119,8 +122,12 @@ fn is_fragment(name: &JSXElementName) -> bool {
 /// A plain script (no imports or exports) shipped in the npm package, so it loads the same as ESM or CommonJS.
 const OVERLAY_MODULE: &str = "swc-plugin-react-source-string/overlay.js";
 
-/// `import "swc-plugin-react-source-string/overlay.js";` after the leading directives (`"use client"` must stay first).
-fn add_overlay_import(module: &mut Module) {
+/// The overlay reads `overlayDisableKey` from this global on every Alt event. Same name in the Babel and Vite plugins.
+const DISABLE_KEY_GLOBAL: &str = "__REACT_SOURCE_DISABLE_KEY__";
+
+/// `import "swc-plugin-react-source-string/overlay.js";` after the leading directives (`"use client"` must stay first),
+/// followed by `globalThis.__REACT_SOURCE_DISABLE_KEY__ = "key";` when `overlayDisableKey` is set.
+fn add_overlay_import(module: &mut Module, disable_key: Option<&str>) {
     let is_directive = |item: &ModuleItem| {
         matches!(
             item,
@@ -147,6 +154,32 @@ fn add_overlay_import(module: &mut Module) {
     module
         .body
         .insert(at, ModuleItem::ModuleDecl(ModuleDecl::Import(import)));
+    if let Some(key) = disable_key {
+        let assign = AssignExpr {
+            span: DUMMY_SP,
+            op: AssignOp::Assign,
+            left: AssignTarget::Simple(SimpleAssignTarget::Member(MemberExpr {
+                span: DUMMY_SP,
+                obj: Box::new(Expr::Ident(Ident::new_no_ctxt(
+                    "globalThis".into(),
+                    DUMMY_SP,
+                ))),
+                prop: MemberProp::Ident(IdentName::new(DISABLE_KEY_GLOBAL.into(), DUMMY_SP)),
+            })),
+            right: Box::new(Expr::Lit(Lit::Str(Str {
+                span: DUMMY_SP,
+                value: key.into(),
+                raw: None,
+            }))),
+        };
+        module.body.insert(
+            at + 1,
+            ModuleItem::Stmt(Stmt::Expr(ExprStmt {
+                span: DUMMY_SP,
+                expr: Box::new(Expr::Assign(assign)),
+            })),
+        );
+    }
 }
 
 fn strip_virtual_prefix(filename: &str) -> &str {
@@ -158,10 +191,12 @@ fn strip_virtual_prefix(filename: &str) -> &str {
     filename
 }
 
+/// Same semantics as the Babel and Vite plugins: a file outside `cwd` keeps its absolute path.
 fn relative_path(cwd: &str, filename: &str) -> String {
-    let cwd = cwd.trim_end_matches('/');
+    let cwd = cwd.replace('\\', "/");
+    let base = format!("{}/", cwd.trim_end_matches('/'));
     let filename = filename.replace('\\', "/");
-    if let Some(stripped) = filename.strip_prefix(cwd) {
+    if let Some(stripped) = filename.strip_prefix(&base) {
         stripped.trim_start_matches('/').to_string()
     } else {
         filename
@@ -176,6 +211,8 @@ struct ReactSourceStringVisitor {
     prefer_call_site: bool,
     /// Import the dev overlay into files that got at least one attribute.
     overlay: bool,
+    /// `overlayDisableKey`: handed to the overlay through a global.
+    overlay_disable_key: Option<String>,
     tagged: bool,
     source_map: swc_core::plugin::proxies::PluginSourceMapProxy,
     cwd: Option<String>,
@@ -198,6 +235,7 @@ impl ReactSourceStringVisitor {
             library_imports: None,
             prefer_call_site: config.prefer_call_site,
             overlay: config.overlay,
+            overlay_disable_key: config.overlay_disable_key,
             tagged: false,
             source_map,
             cwd,
@@ -262,7 +300,7 @@ impl VisitMut for ReactSourceStringVisitor {
         }
         module.visit_mut_children_with(self);
         if self.overlay && self.tagged {
-            add_overlay_import(module);
+            add_overlay_import(module, self.overlay_disable_key.as_deref());
         }
     }
 
@@ -356,7 +394,7 @@ mod tests {
             body: vec![directive("use client"), empty],
             shebang: None,
         };
-        add_overlay_import(&mut module);
+        add_overlay_import(&mut module, None);
         assert_eq!(module.body.len(), 3);
         assert!(matches!(module.body[0], ModuleItem::Stmt(_)));
         match &module.body[1] {
@@ -369,8 +407,45 @@ mod tests {
     }
 
     #[test]
+    fn overlay_disable_key_follows_the_import() {
+        let mut module = Module {
+            span: DUMMY_SP,
+            body: vec![],
+            shebang: None,
+        };
+        add_overlay_import(&mut module, Some("no-react-source"));
+        assert_eq!(module.body.len(), 2);
+        assert!(matches!(
+            module.body[0],
+            ModuleItem::ModuleDecl(ModuleDecl::Import(_))
+        ));
+        let ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) = &module.body[1] else {
+            panic!("expected an expression statement, got {:?}", module.body[1]);
+        };
+        let Expr::Assign(AssignExpr { left, right, .. }) = &**expr else {
+            panic!("expected an assignment, got {expr:?}");
+        };
+        let AssignTarget::Simple(SimpleAssignTarget::Member(member)) = left else {
+            panic!("expected a member target, got {left:?}");
+        };
+        assert!(matches!(&*member.obj, Expr::Ident(i) if i.sym == *"globalThis"));
+        assert!(matches!(&member.prop, MemberProp::Ident(p) if p.sym == *DISABLE_KEY_GLOBAL));
+        assert!(
+            matches!(&**right, Expr::Lit(Lit::Str(s)) if s.value.to_string_lossy() == "no-react-source")
+        );
+    }
+
+    #[test]
     fn relative_path_parity() {
         assert_eq!(relative_path("/proj/", "/proj/src/a.tsx"), "src/a.tsx");
         assert_eq!(relative_path("/other", "/proj/a.tsx"), "/proj/a.tsx");
+        assert_eq!(relative_path("/", "/src/a.tsx"), "src/a.tsx");
+        // A sibling folder that shares the prefix is outside the root.
+        assert_eq!(
+            relative_path("/repo/web", "/repo/web-admin/a.tsx"),
+            "/repo/web-admin/a.tsx"
+        );
+        assert_eq!(relative_path("C:\\proj", "C:\\proj\\a.tsx"), "a.tsx");
+        assert_eq!(relative_path("C:\\proj\\", "C:/proj/a.tsx"), "a.tsx");
     }
 }
