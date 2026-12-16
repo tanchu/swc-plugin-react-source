@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.0](https://github.com/tanchu/swc-plugin-react-source/compare/swc-plugin-react-source-string-v0.8.1...swc-plugin-react-source-string-v0.9.0) (2026-12-16)
+
+
+### Features
+
+* **overlay:** overlayDisableKey option to turn Alt + click off at runtime ([2452a85](https://github.com/tanchu/swc-plugin-react-source/commit/2452a85fd4f058fdd1c196743db5bfa73f0d347a))
+* **overlay:** overlayDisableKey option, fix root matching ([e560d35](https://github.com/tanchu/swc-plugin-react-source/commit/e560d354a8a500b18114a4b4ec6ef8568b5b7fb1))
+
+
+### Bug Fixes
+
+* respect folder boundaries and Windows separators in root ([b8972fc](https://github.com/tanchu/swc-plugin-react-source/commit/b8972fc611d572521a9c6ee4ff544c6e287574ff))
+
 ## [0.8.1](https://github.com/tanchu/swc-plugin-react-source/compare/swc-plugin-react-source-string-v0.8.0...swc-plugin-react-source-string-v0.8.1) (2026-11-24)
 
 
